@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Radial — Lead Capture & Matching</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f8f8f7; }
+    .source-badge { font-size: 11px; font-weight: 600; letter-spacing: 0.03em; padding: 2px 8px; border-radius: 4px; text-transform: uppercase; }
+    .status-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; }
+    .urgency-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .activity-line::before { content: ''; position: absolute; left: 7px; top: 18px; bottom: -18px; width: 1px; background: #e5e7eb; }
+    .fade-in { animation: fadeIn 0.15s ease-in; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    .slide-in { animation: slideIn 0.2s ease-out; }
+    @keyframes slideIn { from { transform: translateX(20px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+    ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 2px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+
+const { useState, useRef } = React;
+
+// ── Mock Data ────────────────────────────────────────────────────────────────
+
+const MOCK_PATIENTS = [
+  { id: 'pt-001', name: 'Sarah Chen', dob: '1989-03-12', phone: '917-555-0141', email: 'schen@gmail.com', status: 'In Treatment' },
+  { id: 'pt-002', name: 'Marcus Webb', dob: '1975-11-28', phone: '646-555-0892', email: 'mwebb@yahoo.com', status: 'In Intake' },
+];
+
+const INIT_LEADS = [
+  {
+    id: 'ld-001',
+    patient: { name: 'Jordan Park', dob: '1991-07-15', phone: '212-555-0311', email: 'jpark@gmail.com', insurance: 'Aetna PPO' },
+    sourceType: 'referral_form',
+    urgent: true,
+    referringProvider: { name: 'Dr. Amara Osei', credentials: 'MD', specialty: 'PCP', email: 'aosei@gramercy-health.com' },
+    chiefComplaint: 'Treatment-resistant depression, failed 3 antidepressants. Patient consented to referral.',
+    dateReceived: '2026-04-09T08:23:00',
+    status: 'New',
+    potentialMatch: null,
+    activity: [
+      { ts: '2026-04-09T08:23:00', type: 'created', note: 'Lead created via referral form submission' },
+    ],
+  },
+  {
+    id: 'ld-002',
+    patient: { name: 'Sarah Chen', dob: '1989-03-12', phone: '917-555-0141', email: 'schen@gmail.com', insurance: 'UHC Choice Plus' },
+    sourceType: 'referral_form',
+    urgent: false,
+    referringProvider: { name: 'Dr. Priya Nair', credentials: 'MD', specialty: 'Psychiatry', email: 'pnair@bellevue.org' },
+    chiefComplaint: 'OCD refractory to CBT and SSRIs. Asking about TMS.',
+    dateReceived: '2026-04-09T09:10:00',
+    status: 'New',
+    potentialMatch: MOCK_PATIENTS[0],
+    activity: [
+      { ts: '2026-04-09T09:10:00', type: 'created', note: 'Lead created via referral form submission' },
+      { ts: '2026-04-09T09:10:01', type: 'match', note: 'Potential match found: existing patient Sarah Chen (DOB match + phone match)' },
+    ],
+  },
+  {
+    id: 'ld-003',
+    patient: { name: 'Darnell Hughes', dob: '1984-02-20', phone: '929-555-0774', email: 'dhughes@proton.me', insurance: 'Cigna' },
+    sourceType: 'b2b_partner',
+    urgent: false,
+    referringProvider: { name: 'Cerebral Care Team', credentials: '', specialty: 'B2B Partner', email: 'referrals@cerebral.com' },
+    chiefComplaint: 'MDD, not responding to medication management. Referred for ketamine evaluation.',
+    dateReceived: '2026-04-08T14:00:00',
+    status: 'Contacted',
+    potentialMatch: null,
+    activity: [
+      { ts: '2026-04-08T14:00:00', type: 'created', note: 'Lead imported via Cerebral batch referral (batch #20260408-C)' },
+      { ts: '2026-04-08T15:32:00', type: 'contact', note: 'Left voicemail, sent email. No response yet.' },
+    ],
+  },
+  {
+    id: 'ld-004',
+    patient: { name: 'Mei-Ling Tran', dob: '1996-09-03', phone: '646-555-0228', email: null, insurance: 'BCBS NY' },
+    sourceType: 'remy_bot',
+    urgent: false,
+    referringProvider: null,
+    chiefComplaint: 'PTSD + depression. Completed symptom screener but did not schedule.',
+    dateReceived: '2026-04-09T07:45:00',
+    status: 'New',
+    potentialMatch: null,
+    activity: [
+      { ts: '2026-04-09T07:45:00', type: 'created', note: 'Lead created from REMY bot drop-off. Completed PHQ-9 (score: 17), dropped before scheduling.' },
+    ],
+  },
+  {
+    id: 'ld-005',
+    patient: { name: 'Carlos Reyes', dob: '1978-12-11', phone: '718-555-0944', email: 'creyes@hotmail.com', insurance: 'Self-pay (exploring options)' },
+    sourceType: 'inbound_phone',
+    urgent: false,
+    referringProvider: null,
+    chiefComplaint: 'Called asking about TMS for depression. Said his GP recommended us. Interested but not ready to schedule.',
+    dateReceived: '2026-04-08T11:20:00',
+    status: 'Contacted',
+    potentialMatch: null,
+    activity: [
+      { ts: '2026-04-08T11:20:00', type: 'created', note: 'Lead created from inbound call. Nav: Jasmine R.' },
+      { ts: '2026-04-08T11:21:00', type: 'contact', note: 'Spoke by phone for 4 mins. Sent follow-up email with TMS overview and pricing info.' },
+    ],
+  },
+  {
+    id: 'ld-006',
+    patient: { name: 'Annika Solberg', dob: '2001-05-29', phone: '332-555-0187', email: 'annika.sol@gmail.com', insurance: 'Oxford' },
+    sourceType: 'inbound_email',
+    urgent: false,
+    referringProvider: null,
+    chiefComplaint: 'Emailed asking about ketamine for treatment-resistant depression. Saw us on Instagram.',
+    dateReceived: '2026-04-07T16:40:00',
+    status: 'Unresponsive',
+    potentialMatch: null,
+    activity: [
+      { ts: '2026-04-07T16:40:00', type: 'created', note: 'Lead created from inbound email inquiry.' },
+      { ts: '2026-04-07T17:05:00', type: 'contact', note: 'Replied via email with intake info and REMY link.' },
+      { ts: '2026-04-08T10:00:00', type: 'contact', note: 'Follow-up email sent. No response.' },
+      { ts: '2026-04-09T09:00:00', type: 'status', note: 'Status changed to Unresponsive.' },
+    ],
+  },
+];
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+const SOURCE_CONFIG = {
+  referral_form:  { label: 'Referral Form',  color: 'bg-blue-100 text-blue-700' },
+  b2b_partner:    { label: 'B2B Partner',    color: 'bg-purple-100 text-purple-700' },
+  remy_bot:       { label: 'REMY Bot',       color: 'bg-teal-100 text-teal-700' },
+  inbound_phone:  { label: 'Phone',          color: 'bg-orange-100 text-orange-700' },
+  inbound_email:  { label: 'Email',          color: 'bg-gray-100 text-gray-600' },
+};
+
+const STATUS_CONFIG = {
+  New:          { color: 'bg-yellow-100 text-yellow-700', dot: 'bg-yellow-400' },
+  Contacted:    { color: 'bg-blue-100 text-blue-700',    dot: 'bg-blue-400' },
+  Converted:    { color: 'bg-green-100 text-green-700',  dot: 'bg-green-500' },
+  Unresponsive: { color: 'bg-red-100 text-red-600',      dot: 'bg-red-400' },
+  'Not a Fit':  { color: 'bg-gray-100 text-gray-500',    dot: 'bg-gray-400' },
+};
+
+const STATUSES = ['New', 'Contacted', 'Converted', 'Unresponsive', 'Not a Fit'];
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  const now = new Date();
+  const diff = Math.floor((now - d) / 60000);
+  if (diff < 60) return `${diff}m ago`;
+  if (diff < 1440) return `${Math.floor(diff / 60)}h ago`;
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function fmtTs(iso) {
+  return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// ── Source Badge ──────────────────────────────────────────────────────────────
+
+function SourceBadge({ type }) {
+  const cfg = SOURCE_CONFIG[type] || { label: type, color: 'bg-gray-100 text-gray-600' };
+  return <span className={`source-badge ${cfg.color}`}>{cfg.label}</span>;
+}
+
+function StatusBadge({ status }) {
+  const cfg = STATUS_CONFIG[status] || { color: 'bg-gray-100 text-gray-500' };
+  return <span className={`status-badge ${cfg.color}`}>{status}</span>;
+}
+
+// ── Match Alert ───────────────────────────────────────────────────────────────
+
+function MatchAlert({ match, onConfirm, onDismiss }) {
+  return (
+    <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4 fade-in">
+      <div className="flex items-start gap-3">
+        <div className="text-amber-500 mt-0.5">
+          <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+          </svg>
+        </div>
+        <div className="flex-1">
+          <p className="text-sm font-semibold text-amber-800">Potential match found in RadialOS</p>
+          <div className="mt-2 bg-white border border-amber-200 rounded p-3 text-sm">
+            <p className="font-medium text-gray-900">{match.name}</p>
+            <p className="text-gray-500 text-xs mt-0.5">DOB: {match.dob} · {match.phone} · {match.email}</p>
+            <span className="inline-block mt-1 text-xs bg-blue-50 text-blue-600 px-2 py-0.5 rounded font-medium">{match.status}</span>
+          </div>
+          <div className="flex gap-2 mt-3">
+            <button onClick={onConfirm} className="text-xs font-semibold bg-amber-600 text-white px-3 py-1.5 rounded hover:bg-amber-700 transition-colors">Confirm match — link records</button>
+            <button onClick={onDismiss} className="text-xs font-semibold bg-white text-gray-600 border border-gray-200 px-3 py-1.5 rounded hover:bg-gray-50 transition-colors">Not a match — create new lead</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Activity Log ──────────────────────────────────────────────────────────────
+
+function ActivityLog({ items }) {
+  const icons = {
+    created: { bg: 'bg-gray-100', icon: '📥' },
+    contact: { bg: 'bg-blue-50', icon: '📞' },
+    match:   { bg: 'bg-amber-50', icon: '🔗' },
+    status:  { bg: 'bg-green-50', icon: '↕️' },
+    convert: { bg: 'bg-green-100', icon: '✅' },
+  };
+  return (
+    <div className="space-y-3">
+      {[...items].reverse().map((item, i) => {
+        const cfg = icons[item.type] || icons.created;
+        return (
+          <div key={i} className="flex gap-3 relative activity-line last:before:hidden">
+            <div className={`flex-shrink-0 w-4 h-4 rounded-full ${cfg.bg} flex items-center justify-center text-xs mt-0.5`} style={{fontSize: '9px'}}>{cfg.icon}</div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm text-gray-700 leading-snug">{item.note}</p>
+              <p className="text-xs text-gray-400 mt-0.5">{fmtTs(item.ts)}</p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Lead Detail Panel ─────────────────────────────────────────────────────────
+
+function LeadDetail({ lead, onClose, onUpdate }) {
+  const [logNote, setLogNote] = useState('');
+  const [status, setStatus] = useState(lead.status);
+  const [matchDismissed, setMatchDismissed] = useState(false);
+  const [converted, setConverted] = useState(false);
+
+  function logContact() {
+    if (!logNote.trim()) return;
+    const ts = new Date().toISOString();
+    onUpdate(lead.id, {
+      activity: [...lead.activity, { ts, type: 'contact', note: logNote.trim() }],
+      status: status === 'New' ? 'Contacted' : status,
+    });
+    setLogNote('');
+    if (status === 'New') setStatus('Contacted');
+  }
+
+  function changeStatus(s) {
+    setStatus(s);
+    onUpdate(lead.id, {
+      status: s,
+      activity: [...lead.activity, { ts: new Date().toISOString(), type: 'status', note: `Status changed to ${s}` }],
+    });
+  }
+
+  function confirmMatch() {
+    onUpdate(lead.id, {
+      potentialMatch: null,
+      status: 'Converted',
+      activity: [...lead.activity, { ts: new Date().toISOString(), type: 'convert', note: `Linked to existing patient record: ${lead.potentialMatch.name}. Lead converted.` }],
+    });
+    setStatus('Converted');
+    setConverted(true);
+  }
+
+  function dismissMatch() {
+    setMatchDismissed(true);
+    onUpdate(lead.id, {
+      potentialMatch: null,
+      activity: [...lead.activity, { ts: new Date().toISOString(), type: 'match', note: `Potential match dismissed. Creating new lead for ${lead.patient.name}.` }],
+    });
+  }
+
+  function createAccount() {
+    onUpdate(lead.id, {
+      status: 'Converted',
+      activity: [...lead.activity, { ts: new Date().toISOString(), type: 'convert', note: `Patient account created from lead. Navigator initiated intake.` }],
+    });
+    setStatus('Converted');
+    setConverted(true);
+  }
+
+  const showMatch = lead.potentialMatch && !matchDismissed && !converted;
+
+  return (
+    <div className="fixed inset-0 bg-black/20 z-50 flex justify-end" onClick={onClose}>
+      <div className="w-full max-w-lg bg-white h-full shadow-2xl flex flex-col slide-in" onClick={e => e.stopPropagation()}>
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-gray-100 flex items-start justify-between">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <SourceBadge type={lead.sourceType} />
+              {lead.urgent && <span className="source-badge bg-red-100 text-red-600">Urgent</span>}
+            </div>
+            <h2 className="text-lg font-semibold text-gray-900">{lead.patient.name}</h2>
+            <p className="text-sm text-gray-500">Received {fmtDate(lead.dateReceived)}</p>
+          </div>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors mt-1">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
+          {/* Match alert */}
+          {showMatch && (
+            <MatchAlert match={lead.potentialMatch} onConfirm={confirmMatch} onDismiss={dismissMatch} />
+          )}
+
+          {/* Status */}
+          <div>
+            <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Status</label>
+            <div className="flex flex-wrap gap-2 mt-2">
+              {STATUSES.map(s => (
+                <button key={s} onClick={() => changeStatus(s)}
+                  className={`text-xs px-3 py-1.5 rounded-full border font-medium transition-colors ${status === s ? 'bg-gray-900 text-white border-gray-900' : 'border-gray-200 text-gray-600 hover:border-gray-400'}`}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Patient info */}
+          <div>
+            <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Patient</label>
+            <div className="mt-2 bg-gray-50 rounded-lg p-3 text-sm space-y-1">
+              <div className="flex justify-between"><span className="text-gray-500">DOB</span><span className="text-gray-900 font-medium">{lead.patient.dob}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Phone</span><span className="text-gray-900 font-medium">{lead.patient.phone || '—'}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Email</span><span className="text-gray-900 font-medium">{lead.patient.email || '—'}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Insurance</span><span className="text-gray-900 font-medium">{lead.patient.insurance || '—'}</span></div>
+            </div>
+          </div>
+
+          {/* Chief complaint */}
+          {lead.chiefComplaint && (
+            <div>
+              <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Clinical context</label>
+              <p className="mt-2 text-sm text-gray-700 bg-gray-50 rounded-lg p-3 leading-relaxed">{lead.chiefComplaint}</p>
+            </div>
+          )}
+
+          {/* Referring provider */}
+          {lead.referringProvider && (
+            <div>
+              <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Referring provider</label>
+              <div className="mt-2 bg-gray-50 rounded-lg p-3 text-sm">
+                <p className="font-medium text-gray-900">{lead.referringProvider.name}{lead.referringProvider.credentials ? `, ${lead.referringProvider.credentials}` : ''}</p>
+                <p className="text-gray-500">{lead.referringProvider.specialty}</p>
+                {lead.referringProvider.email && <p className="text-blue-600 mt-0.5">{lead.referringProvider.email}</p>}
+              </div>
+            </div>
+          )}
+
+          {/* Log contact */}
+          <div>
+            <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Log contact attempt</label>
+            <div className="mt-2 flex gap-2">
+              <input value={logNote} onChange={e => setLogNote(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && logContact()}
+                placeholder="What happened? (Enter to save)"
+                className="flex-1 text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" />
+              <button onClick={logContact} disabled={!logNote.trim()}
+                className="text-sm font-medium bg-gray-900 text-white px-3 py-2 rounded-lg hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                Log
+              </button>
+            </div>
+          </div>
+
+          {/* Activity */}
+          <div>
+            <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Activity</label>
+            <div className="mt-3">
+              <ActivityLog items={lead.activity} />
+            </div>
+          </div>
+        </div>
+
+        {/* Footer actions */}
+        {status !== 'Converted' && !converted && (
+          <div className="px-6 py-4 border-t border-gray-100 flex gap-3">
+            <button onClick={createAccount}
+              className="flex-1 text-sm font-semibold bg-blue-600 text-white py-2.5 rounded-lg hover:bg-blue-700 transition-colors">
+              Create patient account
+            </button>
+            <button className="text-sm font-semibold border border-gray-200 text-gray-600 px-4 py-2.5 rounded-lg hover:bg-gray-50 transition-colors">
+              Link to existing
+            </button>
+          </div>
+        )}
+        {(status === 'Converted' || converted) && (
+          <div className="px-6 py-4 border-t border-gray-100">
+            <div className="bg-green-50 text-green-700 text-sm font-medium text-center py-2.5 rounded-lg">
+              ✓ Converted to patient account
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Add Lead Modal ────────────────────────────────────────────────────────────
+
+function AddLeadModal({ onAdd, onClose }) {
+  const [form, setForm] = useState({
+    source: 'inbound_phone',
+    name: '', dob: '', phone: '', email: '', insurance: '',
+    complaint: '', refName: '', refEmail: '', urgent: false,
+  });
+
+  function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
+
+  function submit(e) {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    const ts = new Date().toISOString();
+    onAdd({
+      id: 'ld-' + Date.now(),
+      patient: { name: form.name, dob: form.dob, phone: form.phone, email: form.email || null, insurance: form.insurance },
+      sourceType: form.source,
+      urgent: form.urgent,
+      referringProvider: form.refName ? { name: form.refName, credentials: '', specialty: '', email: form.refEmail } : null,
+      chiefComplaint: form.complaint,
+      dateReceived: ts,
+      status: 'New',
+      potentialMatch: null,
+      activity: [{ ts, type: 'created', note: `Lead created manually. Source: ${SOURCE_CONFIG[form.source]?.label}` }],
+    });
+    onClose();
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-md fade-in" onClick={e => e.stopPropagation()}>
+        <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+          <h3 className="font-semibold text-gray-900">Add lead</h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors">
+            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <form onSubmit={submit} className="px-6 py-4 space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-gray-500 block mb-1.5">Source</label>
+            <select value={form.source} onChange={e => set('source', e.target.value)}
+              className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              {Object.entries(SOURCE_CONFIG).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2">
+              <label className="text-xs font-semibold text-gray-500 block mb-1.5">Patient name <span className="text-red-400">*</span></label>
+              <input required value={form.name} onChange={e => set('name', e.target.value)}
+                className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Full name" />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 block mb-1.5">DOB</label>
+              <input type="date" value={form.dob} onChange={e => set('dob', e.target.value)}
+                className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 block mb-1.5">Phone</label>
+              <input value={form.phone} onChange={e => set('phone', e.target.value)}
+                className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="212-555-0000" />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 block mb-1.5">Email</label>
+              <input type="email" value={form.email} onChange={e => set('email', e.target.value)}
+                className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="optional" />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 block mb-1.5">Insurance</label>
+              <input value={form.insurance} onChange={e => set('insurance', e.target.value)}
+                className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="optional" />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-gray-500 block mb-1.5">Clinical context / reason for referral</label>
+            <textarea rows={2} value={form.complaint} onChange={e => set('complaint', e.target.value)}
+              className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none" placeholder="Why are they reaching out?" />
+          </div>
+          {(form.source === 'referral_form' || form.source === 'b2b_partner') && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-gray-500 block mb-1.5">Referring provider</label>
+                <input value={form.refName} onChange={e => set('refName', e.target.value)}
+                  className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Dr. Name" />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-gray-500 block mb-1.5">Provider email</label>
+                <input value={form.refEmail} onChange={e => set('refEmail', e.target.value)}
+                  className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="optional" />
+              </div>
+            </div>
+          )}
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.urgent} onChange={e => set('urgent', e.target.checked)}
+              className="w-4 h-4 rounded accent-red-500" />
+            <span className="text-sm text-gray-700">Mark as urgent</span>
+          </label>
+          <div className="flex gap-3 pt-1">
+            <button type="submit" className="flex-1 text-sm font-semibold bg-gray-900 text-white py-2.5 rounded-lg hover:bg-gray-700 transition-colors">Create lead</button>
+            <button type="button" onClick={onClose} className="text-sm font-medium border border-gray-200 text-gray-600 px-4 py-2.5 rounded-lg hover:bg-gray-50 transition-colors">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── Lead Row ──────────────────────────────────────────────────────────────────
+
+function LeadRow({ lead, onClick }) {
+  const statusCfg = STATUS_CONFIG[lead.status] || {};
+  return (
+    <tr onClick={onClick} className="hover:bg-gray-50 cursor-pointer border-b border-gray-100 transition-colors">
+      <td className="px-4 py-3 w-8">
+        {lead.urgent && <div className="urgency-dot bg-red-500" title="Urgent" />}
+        {lead.potentialMatch && <div className="urgency-dot bg-amber-400" title="Match found" />}
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-sm font-medium text-gray-900">{lead.patient.name}</p>
+        <p className="text-xs text-gray-400 mt-0.5">{lead.patient.phone || lead.patient.email || '—'}</p>
+      </td>
+      <td className="px-4 py-3 hidden sm:table-cell"><SourceBadge type={lead.sourceType} /></td>
+      <td className="px-4 py-3 hidden md:table-cell">
+        <p className="text-sm text-gray-700">{lead.referringProvider?.name || <span className="text-gray-400">—</span>}</p>
+      </td>
+      <td className="px-4 py-3">
+        <StatusBadge status={lead.status} />
+      </td>
+      <td className="px-4 py-3 hidden lg:table-cell">
+        <p className="text-xs text-gray-400">{fmtDate(lead.dateReceived)}</p>
+      </td>
+    </tr>
+  );
+}
+
+// ── Main App ──────────────────────────────────────────────────────────────────
+
+function App() {
+  const [leads, setLeads] = useState(INIT_LEADS);
+  const [selectedId, setSelectedId] = useState(null);
+  const [filterSource, setFilterSource] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [urgentOnly, setUrgentOnly] = useState(false);
+
+  const selectedLead = leads.find(l => l.id === selectedId);
+
+  function updateLead(id, patch) {
+    setLeads(ls => ls.map(l => l.id === id ? { ...l, ...patch } : l));
+  }
+
+  function addLead(lead) {
+    setLeads(ls => [lead, ...ls]);
+  }
+
+  const filtered = leads.filter(l => {
+    if (filterSource !== 'all' && l.sourceType !== filterSource) return false;
+    if (filterStatus !== 'all' && l.status !== filterStatus) return false;
+    if (urgentOnly && !l.urgent) return false;
+    return true;
+  });
+
+  const newCount = leads.filter(l => l.status === 'New').length;
+  const matchCount = leads.filter(l => l.potentialMatch).length;
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      {/* Nav */}
+      <div className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-7 h-7 bg-gray-900 rounded-md flex items-center justify-center">
+            <span className="text-white text-xs font-bold">R</span>
+          </div>
+          <span className="text-sm font-semibold text-gray-900">RadialOS</span>
+          <span className="text-gray-300">·</span>
+          <span className="text-sm text-gray-500">Lead Queue</span>
+        </div>
+        <div className="flex items-center gap-3">
+          {matchCount > 0 && (
+            <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-xs font-semibold px-2.5 py-1 rounded-full">
+              <div className="urgency-dot bg-amber-400" />
+              {matchCount} match{matchCount > 1 ? 'es' : ''} to review
+            </div>
+          )}
+          <button onClick={() => setShowAddModal(true)}
+            className="text-sm font-semibold bg-gray-900 text-white px-4 py-2 rounded-lg hover:bg-gray-700 transition-colors flex items-center gap-2">
+            <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
+            Add lead
+          </button>
+        </div>
+      </div>
+
+      <div className="max-w-6xl mx-auto px-6 py-6">
+        {/* Stats */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+          {[
+            { label: 'New leads', value: leads.filter(l => l.status === 'New').length, color: 'text-yellow-600' },
+            { label: 'Contacted', value: leads.filter(l => l.status === 'Contacted').length, color: 'text-blue-600' },
+            { label: 'Converted', value: leads.filter(l => l.status === 'Converted').length, color: 'text-green-600' },
+            { label: 'Unresponsive', value: leads.filter(l => l.status === 'Unresponsive').length, color: 'text-red-500' },
+          ].map(s => (
+            <div key={s.label} className="bg-white rounded-xl border border-gray-200 px-4 py-3">
+              <p className="text-xs text-gray-500 font-medium">{s.label}</p>
+              <p className={`text-2xl font-bold mt-0.5 ${s.color}`}>{s.value}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Filters */}
+        <div className="bg-white rounded-xl border border-gray-200 mb-1">
+          <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap gap-3 items-center">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button onClick={() => setFilterSource('all')}
+                className={`text-xs font-semibold px-3 py-1.5 rounded-full transition-colors ${filterSource === 'all' ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                All sources
+              </button>
+              {Object.entries(SOURCE_CONFIG).map(([k, v]) => (
+                <button key={k} onClick={() => setFilterSource(filterSource === k ? 'all' : k)}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-full transition-colors ${filterSource === k ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                  {v.label}
+                </button>
+              ))}
+            </div>
+            <div className="h-4 w-px bg-gray-200 hidden sm:block" />
+            <div className="flex items-center gap-2 flex-wrap">
+              <button onClick={() => setFilterStatus('all')}
+                className={`text-xs font-semibold px-3 py-1.5 rounded-full transition-colors ${filterStatus === 'all' ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                All statuses
+              </button>
+              {STATUSES.map(s => (
+                <button key={s} onClick={() => setFilterStatus(filterStatus === s ? 'all' : s)}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-full transition-colors ${filterStatus === s ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                  {s}
+                </button>
+              ))}
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" checked={urgentOnly} onChange={e => setUrgentOnly(e.target.checked)} className="accent-red-500" />
+                <span className="text-xs font-medium text-gray-500">Urgent only</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b border-gray-100">
+                  <th className="px-4 py-2.5 w-8" />
+                  <th className="px-4 py-2.5 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Patient</th>
+                  <th className="px-4 py-2.5 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider hidden sm:table-cell">Source</th>
+                  <th className="px-4 py-2.5 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider hidden md:table-cell">Referring provider</th>
+                  <th className="px-4 py-2.5 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Status</th>
+                  <th className="px-4 py-2.5 text-left text-xs font-semibold text-gray-400 uppercase tracking-wider hidden lg:table-cell">Received</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.length === 0 && (
+                  <tr><td colSpan={6} className="px-4 py-12 text-center text-sm text-gray-400">No leads match the current filters.</td></tr>
+                )}
+                {filtered.map(lead => (
+                  <LeadRow key={lead.id} lead={lead} onClick={() => setSelectedId(lead.id)} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {filtered.length > 0 && (
+            <div className="px-4 py-2.5 border-t border-gray-100">
+              <p className="text-xs text-gray-400">{filtered.length} lead{filtered.length !== 1 ? 's' : ''}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Legend */}
+        <div className="flex items-center gap-4 mt-3 px-1">
+          <div className="flex items-center gap-1.5 text-xs text-gray-400"><div className="urgency-dot bg-red-500" /> Urgent</div>
+          <div className="flex items-center gap-1.5 text-xs text-gray-400"><div className="urgency-dot bg-amber-400" /> Match to review</div>
+        </div>
+      </div>
+
+      {/* Detail panel */}
+      {selectedLead && (
+        <LeadDetail
+          lead={selectedLead}
+          onClose={() => setSelectedId(null)}
+          onUpdate={(id, patch) => updateLead(id, patch)}
+        />
+      )}
+
+      {/* Add lead modal */}
+      {showAddModal && <AddLeadModal onAdd={addLead} onClose={() => setShowAddModal(false)} />}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+
+</script>
+</body>
+</html>
